@@ -72,6 +72,26 @@ async def list_fonts():
 from lxml import etree
 from inkex.elements._parser import SVG_PARSER
 from lib.extensions.batch_lettering import BatchLettering
+from lib.utils import style_cache
+
+# Each distinct inline style string is parsed once per process instead of on
+# every read: over half the time spent on a lettering design (see the module).
+style_cache.install()
+
+import threading
+from starlette.concurrency import run_in_threadpool
+
+# One design at a time per worker. Ink/Stitch was never written to stitch two
+# documents concurrently in one process, and the GIL would gain nothing from
+# it; what the threadpool buys is the event loop staying free, so /fonts and
+# the font previews answer while a design is being made instead of queueing
+# behind it.
+_generate_lock = threading.Lock()
+
+
+def _generate_locked(**kwargs):
+    with _generate_lock:
+        return text_to_embroidery(**kwargs)
 
 
 def create_minimal_svg():
@@ -270,8 +290,9 @@ async def get_or_create_embroidery(text: str, font: str, scale: int, trim: str,
     if os.path.exists(cache_file):
         return cache_file
 
-    # Generate new embroidery patterns
-    return text_to_embroidery(
+    # Generate new embroidery patterns, off the event loop (_generate_locked)
+    return await run_in_threadpool(
+        _generate_locked,
         text=text,
         output_path=cache_file,
         font=font,

@@ -3,6 +3,7 @@
 # Copyright (c) 2010 Authors
 # Licensed under the GNU GPL version 3.0 or later.  See the file LICENSE for details.
 
+import contextvars
 import os
 import sys
 from copy import deepcopy
@@ -225,13 +226,62 @@ def point_command_symbols_up(node: inkex.BaseElement) -> None:
             point_upwards(use)
 
 
+# While set (connector_index), find_commands answers from one scan of the
+# document per root instead of an XPath search of the whole document per
+# element, which made it quadratic: 3,204 searches for one short lettering
+# design, a quarter of the time spent making it. Only for a document that no
+# longer changes: connectors added after the scan aren't seen.
+_connector_index: contextvars.ContextVar = contextvars.ContextVar("inkstitch_connector_index", default=None)
+
+
+class connector_index:
+    """Context manager: find_commands reads a per-document index inside it.
+
+    Enter it once the document is final (every command symbol inserted), e.g.
+    around turning a finished lettering document into stitches."""
+
+    def __enter__(self):
+        self._token = _connector_index.set({})
+        return self
+
+    def __exit__(self, *exc):
+        _connector_index.reset(self._token)
+        return False
+
+
+def _indexed_connectors(root):
+    """{element id: [connector, ...]} for root, in document order, or None
+    outside connector_index."""
+    index = _connector_index.get()
+    if index is None:
+        return None
+    entry = index.get(id(root))
+    # The root is kept in the entry, so its id can't be reused meanwhile.
+    if entry is None or entry[0] is not root:
+        by_id = {}
+        xpath = ".//*[@inkscape:connection-start or @inkscape:connection-end]"
+        for connector in root.xpath(xpath, namespaces=inkex.NSS):
+            # The same as the per-element search: one entry per connector
+            # even when both of its ends are the same element.
+            for ref in dict.fromkeys((connector.get(CONNECTION_START), connector.get(CONNECTION_END))):
+                if ref and ref.startswith('#'):
+                    by_id.setdefault(ref[1:], []).append(connector)
+        entry = index[id(root)] = (root, by_id)
+    return entry[1]
+
+
 def find_commands(node: inkex.BaseElement) -> List[Command]:
     """Find the symbols this node is connected to and return them as Commands"""
 
     # find all paths that have this object as a connection
     id = node.get('id')
-    xpath = f".//*[@inkscape:connection-start='#{id}' or @inkscape:connection-end='#{id}']"
-    connectors = node.getroottree().getroot().xpath(xpath, namespaces=inkex.NSS)
+    root = node.getroottree().getroot()
+    indexed = _indexed_connectors(root)
+    if indexed is not None:
+        connectors = indexed.get(id, []) if id is not None else []
+    else:
+        xpath = f".//*[@inkscape:connection-start='#{id}' or @inkscape:connection-end='#{id}']"
+        connectors = root.xpath(xpath, namespaces=inkex.NSS)
 
     # try to turn them into commands
     commands = []

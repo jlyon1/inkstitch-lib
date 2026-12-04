@@ -13,6 +13,7 @@ import pystitch
 
 from lib.commands import global_command
 from lib.stitch_plan.stitch import Stitch
+from ..commands import connector_index
 from ..elements import nodes_to_elements, iterate_nodes
 from ..extensions.lettering_along_path import TextAlongPath
 from ..i18n import _
@@ -302,8 +303,10 @@ class BatchLettering():
             TextAlongPath(self.svg, lettering_group, text_positioning_path, self.options.text_position)
             text_positioning_path.delete()
 
-        self.get_elements()
-        stitch_groups = self.elements_to_stitch_groups(self.elements)
+        # The document is final from here on: find_commands can index it once.
+        with connector_index():
+            self.get_elements()
+            stitch_groups = self.elements_to_stitch_groups(self.elements)
         stitch_plan = stitch_groups_to_stitch_plan(stitch_groups, collapse_len=self.collapse_len, min_stitch_len=self.min_stitch_len)
         ThreadCatalog().match_and_apply_palette(stitch_plan, self.get_inkstitch_metadata()['thread-palette'])
         return stitch_plan, lettering_group
