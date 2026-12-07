@@ -90,6 +90,13 @@ from lib.lettering.utils import get_font_list
 from lib.utils import style_cache
 style_cache.install()
 
+# Reuse each glyph's stitches across designs; see the module's docstring for
+# what that trades. INKSTITCH_GLYPH_CACHE=0 stitches every element, as before.
+if os.environ.get("INKSTITCH_GLYPH_CACHE", "1") != "0":
+    from lib.extensions.batch_lettering import BatchLettering
+    from lib.lettering import glyph_stitch_cache
+    BatchLettering.glyph_cache = glyph_stitch_cache.from_environment()
+
 # The SVG-digitizing pipeline (normalize -> digitize+check) -- see its own
 # module docstring. A separate router rather than routes defined here, since
 # it's a genuinely separate pipeline from this file's text-to-embroidery one.

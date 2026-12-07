@@ -77,8 +77,26 @@ class BatchLettering():
         self.elements = nodes_to_elements(nodes)
         return bool(self.elements)
 
+    # A GlyphStitchCache (lib/lettering/glyph_stitch_cache.py), or None to
+    # stitch every element. The batch API sets it.
+    glyph_cache = None
+
     def elements_to_stitch_groups(self, elements):
         """Convert inkstitch elements to stitch groups."""
+        if self.glyph_cache is not None:
+            context = (
+                self.font.name,
+                self.font.path,
+                self.trim,
+                self.color_sort,
+                bool(self.options.command_symbols),
+                self.collapse_len,
+                self.min_stitch_len,
+            )
+            stitch_groups = self.glyph_cache.embroider(elements, context)
+            if stitch_groups is not None:
+                return stitch_groups
+
         next_elements = [None]
         if len(elements) > 1:
             next_elements = elements[1:] + next_elements
