@@ -28,6 +28,16 @@ COPY batch_text_to_pes.py gunicorn_config.py check_dependencies.py ./
 COPY digitize_svg.py normalize_svg.py check_design.py svg_digitize_api.py ./
 COPY lib ./lib
 COPY fonts ./fonts
+# Data lib/ loads at runtime through get_bundled_dir / get_resource_dir. Without
+# symbols/ every font with command symbols fails, and without tiles/ every
+# meander fill; image 6, built from the whole checkout, had all of them.
+COPY addons ./addons
+COPY dbus ./dbus
+COPY icons ./icons
+COPY palettes ./palettes
+COPY print ./print
+COPY symbols ./symbols
+COPY tiles ./tiles
 
 # Install Python dependencies in stages to handle build issues
 # Stage 1: Install core dependencies. python-multipart: FastAPI's own

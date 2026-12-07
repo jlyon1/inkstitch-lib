@@ -17,10 +17,12 @@ import io
 import pystitch
 import sys
 import os
+import asyncio
 import tempfile
 import hashlib
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from functools import lru_cache
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi import BackgroundTasks, FastAPI, Query
@@ -322,25 +324,28 @@ def cleanup_file(filepath: str):
     except Exception:
         pass  # Ignore cleanup errors
 
-# One render at a time per worker process. The endpoint runs in FastAPI's
-# threadpool so a render no longer blocks the event loop (and /fonts and the
-# previews behind it), but Ink/Stitch was written for one extension run per
-# process and keeps module-level state (font cache, thread hacks), so renders
-# don't share a process. They gain nothing from it anyway under the GIL:
-# concurrent renders come from gunicorn's worker processes.
-_render_lock = threading.Lock()
+# Renders run on this one thread, so a render no longer blocks the event loop
+# (and /fonts and the previews behind it), and one worker process renders one
+# design at a time. Ink/Stitch was written for one extension run per process
+# and keeps module-level state, and gains nothing from threads under the GIL
+# anyway: concurrent renders come from gunicorn's worker processes.
+#
+# A thread of our own, not FastAPI's threadpool: text_to_embroidery sets a
+# `stop` Event on the current thread for Ink/Stitch's check_stop_flag, and on
+# anyio's worker threads that attribute is the method anyio calls to retire an
+# idle worker ("'Event' object is not callable").
+_render_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="render")
 
 
 def render_embroidery(**params):
     """Render without caching. The web app stores every design it makes by
     content key, so a repeat never reaches here; the cache that used to sit
     here never hit, and since 889494f8e a hit returned a path and failed."""
-    with _render_lock:
-        return text_to_embroidery(output_path=os.path.join(CACHE_DIR, "unused.pes"), **params)
+    return text_to_embroidery(output_path=os.path.join(CACHE_DIR, "unused.pes"), **params)
 
 
 @app.get("/batch_text_to_pes")
-def batch_text_to_pes_endpoint(
+async def batch_text_to_pes_endpoint(
     background_tasks: BackgroundTasks,
     text: str = Query(..., description="Text to embroider"),
     font: str = Query('CooperMarif', description="Font name"),
@@ -356,20 +361,24 @@ def batch_text_to_pes_endpoint(
     """
     Convert text to an embroidery file.
 
-    A plain `def`, so FastAPI runs it in its threadpool and a render doesn't
-    hold up the event loop. See _render_lock.
+    The render runs on _render_executor's thread, so this doesn't hold up
+    the event loop while it waits.
     """
-    output_files = render_embroidery(
-        text=text,
-        font=font,
-        scale=scale,
-        trim=trim,
-        color_sort=color_sort,
-        text_align=text_align,
-        letter_spacing=letter_spacing,
-        word_spacing=word_spacing,
-        line_height=line_height,
-        use_command_symbols=use_command_symbols
+    output_files = await asyncio.get_running_loop().run_in_executor(
+        _render_executor,
+        partial(
+            render_embroidery,
+            text=text,
+            font=font,
+            scale=scale,
+            trim=trim,
+            color_sort=color_sort,
+            text_align=text_align,
+            letter_spacing=letter_spacing,
+            word_spacing=word_spacing,
+            line_height=line_height,
+            use_command_symbols=use_command_symbols,
+        ),
     )
 
     # Generate filename for download (ASCII only for HTTP header compatibility)
