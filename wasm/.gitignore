@@ -1,0 +1,6 @@
+node_modules/
+fs/
+out/
+site/inkstitch-fs.zip
+# Pyodide under Bun caches downloaded wheels in a folder named after the CDN URL
+https:/

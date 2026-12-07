@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ink/Stitch in WebAssembly</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 24px; color: #222; background: #fff; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  input, select, button { font: inherit; padding: 6px 10px; }
+  #status { margin: 8px 0; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 13px; }
+  canvas { width: 100%; max-width: 1200px; border: 1px solid #ddd; background: #fff; }
+  a { margin-left: 8px; }
+</style>
+</head>
+<body>
+<h1>Ink/Stitch lettering in WebAssembly</h1>
+<form id="form">
+  <input id="text" value="Hello World" size="24" aria-label="Text">
+  <select id="font" aria-label="Font">
+    <option>Auberge Marif</option>
+    <option>Apex Lake</option>
+    <option>EMILIO 20 TRICOLORE</option>
+  </select>
+  <button id="go" disabled>Loading…</button>
+  <a id="download" hidden download="design.pes">Download PES</a>
+</form>
+<div id="status">Starting Pyodide…</div>
+<canvas id="canvas" width="1200" height="300"></canvas>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const worker = new Worker("worker.js");
+  const pageStart = performance.now();
+  let sent = 0;
+
+  worker.onmessage = ({ data }) => {
+    if (data.type === "ready") {
+      const total = ((performance.now() - pageStart) / 1000).toFixed(1);
+      $("status").textContent = `Ready in ${total}s: ` + JSON.stringify(data.timings);
+      $("go").disabled = false;
+      $("go").textContent = "Render";
+    } else if (data.type === "done") {
+      const roundTrip = ((performance.now() - sent) / 1000).toFixed(2);
+      $("status").textContent += `\n${$("font").value} "${$("text").value}": ${data.seconds.toFixed(2)}s in Python, ${roundTrip}s round trip, ${data.drawing.stitches.length} stitches`;
+      draw(data.drawing);
+      const link = $("download");
+      link.href = URL.createObjectURL(new Blob([data.pes], { type: "application/octet-stream" }));
+      link.hidden = false;
+      $("go").disabled = false;
+    } else {
+      $("status").textContent += "\nError: " + data.message;
+      $("go").disabled = false;
+    }
+  };
+
+  $("form").onsubmit = (event) => {
+    event.preventDefault();
+    $("go").disabled = true;
+    sent = performance.now();
+    worker.postMessage({ text: $("text").value, font: $("font").value });
+  };
+
+  function draw({ colors, stitches, STITCH, COLOR_CHANGE }) {
+    const canvas = $("canvas");
+    const context = canvas.getContext("2d");
+    const xs = stitches.map((s) => s[0]), ys = stitches.map((s) => s[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const scale = Math.min((canvas.width - 20) / (maxX - minX || 1), 1);
+    canvas.height = Math.max(50, Math.ceil((maxY - minY) * scale + 20));
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.lineWidth = 1;
+    let color = 0, previous = null;
+    for (const [x, y, command] of stitches) {
+      const point = [10 + (x - minX) * scale, 10 + (y - minY) * scale];
+      if (command === COLOR_CHANGE) { color++; previous = null; continue; }
+      if (command === STITCH && previous) {
+        context.strokeStyle = colors[color % colors.length];
+        context.beginPath();
+        context.moveTo(...previous);
+        context.lineTo(...point);
+        context.stroke();
+      }
+      previous = command === STITCH ? point : point;
+    }
+  }
+</script>
+</body>
+</html>
