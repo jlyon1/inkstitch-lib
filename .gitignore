@@ -33,3 +33,6 @@ logs/
 /DEBUG
 /PROFILE
 /profile*
+
+# batch_loop.py output
+batch_out/

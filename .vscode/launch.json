@@ -1,5 +1,28 @@
 {
+  "version": "0.2.0",
   "configurations": [
+    {
+      "name": "Batch API: render",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/batch_loop.py",
+      "args": ["${input:text}", "--font", "${input:font}", "--scale", "${input:scale}"],
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Batch API: server",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["batch_text_to_pes:app", "--port", "8000"],
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
     {
       "name": "Python: Ink/Stitch",
       "type": "python",
@@ -8,5 +31,10 @@
         "port": 5678
       }
     }
+  ],
+  "inputs": [
+    { "id": "text", "type": "promptString", "description": "Text", "default": "Hello World" },
+    { "id": "font", "type": "promptString", "description": "Font", "default": "Apex Lake" },
+    { "id": "scale", "type": "promptString", "description": "Scale (%)", "default": "100" }
   ]
 }

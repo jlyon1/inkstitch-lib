@@ -19,6 +19,7 @@ import sys
 import os
 import tempfile
 import hashlib
+import threading
 import time
 from functools import lru_cache
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -81,6 +82,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # Font preview directory (adjust if needed)
 FONT_PREVIEW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts', 'src')
 from lib.lettering.utils import get_font_list
+
+# The API parses the same few style strings tens of thousands of times per
+# render; see the module's docstring. Only here, not for the Inkscape extension.
+from lib.utils import style_cache
+style_cache.install()
 
 # The SVG-digitizing pipeline (normalize -> digitize+check) -- see its own
 # module docstring. A separate router rather than routes defined here, since
@@ -158,7 +164,8 @@ def text_to_embroidery(
     letter_spacing=0.0,
     word_spacing=0.0,
     line_height=0.0,
-    use_command_symbols=False
+    use_command_symbols=False,
+    write_svg=False,
 ):
     """
     Convert text to an embroidery file using Ink/Stitch fonts.
@@ -234,10 +241,13 @@ def text_to_embroidery(
     try:
         ret = ext.effect_new(cmd_args)
 
-        normalize_to_height(svg, target_height_mm=10)
-
-        tree = etree.ElementTree(svg)
-        tree.write(output_path, encoding='utf-8', xml_declaration=True, pretty_print=True)
+        # The lettered SVG, for the command line only. The API returns the
+        # patterns and never reads this file, and writing it to the old cache
+        # path made every repeated request fail.
+        if write_svg:
+            normalize_to_height(svg, target_height_mm=10)
+            tree = etree.ElementTree(svg)
+            tree.write(output_path, encoding='utf-8', xml_declaration=True, pretty_print=True)
         return ret
     except SystemExit:
         return None
@@ -292,7 +302,8 @@ Examples:
             letter_spacing=args.letter_spacing,
             word_spacing=args.word_spacing,
             line_height=args.line_height,
-            use_command_symbols=args.use_command_symbols
+            use_command_symbols=args.use_command_symbols,
+            write_svg=True,
         )
         print(f"✓ Created {output}")
         return True
@@ -311,44 +322,25 @@ def cleanup_file(filepath: str):
     except Exception:
         pass  # Ignore cleanup errors
 
-def generate_cache_key(text: str, font: str, scale: int, trim: str, color_sort: str,
-                       text_align: str, letter_spacing: float, word_spacing: float,
-                       line_height: float, use_command_symbols: bool) -> str:
-    """Generate a cache key from parameters"""
-    params = f"{text}:{font}:{scale}:{trim}:{color_sort}:{text_align}:{letter_spacing}:{word_spacing}:{line_height}:{use_command_symbols}"
-    return hashlib.sha256(params.encode()).hexdigest()
+# One render at a time per worker process. The endpoint runs in FastAPI's
+# threadpool so a render no longer blocks the event loop (and /fonts and the
+# previews behind it), but Ink/Stitch was written for one extension run per
+# process and keeps module-level state (font cache, thread hacks), so renders
+# don't share a process. They gain nothing from it anyway under the GIL:
+# concurrent renders come from gunicorn's worker processes.
+_render_lock = threading.Lock()
 
-async def get_or_create_embroidery(text: str, font: str, scale: int, trim: str,
-                                   color_sort: str, text_align: str, letter_spacing: float,
-                                   word_spacing: float, line_height: float,
-                                   use_command_symbols: bool) -> str:
-    """Get cached embroidery file or create new one"""
-    # Generate cache key
-    cache_key = generate_cache_key(text, font, scale, trim, color_sort, text_align,
-                                   letter_spacing, word_spacing, line_height, use_command_symbols)
-    cache_file = os.path.join(CACHE_DIR, f"{cache_key}.pes")
 
-    # Return cached file if exists
-    if os.path.exists(cache_file):
-        return cache_file
+def render_embroidery(**params):
+    """Render without caching. The web app stores every design it makes by
+    content key, so a repeat never reaches here; the cache that used to sit
+    here never hit, and since 889494f8e a hit returned a path and failed."""
+    with _render_lock:
+        return text_to_embroidery(output_path=os.path.join(CACHE_DIR, "unused.pes"), **params)
 
-    # Generate new embroidery patterns
-    return text_to_embroidery(
-        text=text,
-        output_path=cache_file,
-        font=font,
-        scale=scale,
-        trim=trim,
-        color_sort=color_sort,
-        text_align=text_align,
-        letter_spacing=letter_spacing,
-        word_spacing=word_spacing,
-        line_height=line_height,
-        use_command_symbols=use_command_symbols
-    )
 
 @app.get("/batch_text_to_pes")
-async def batch_text_to_pes_endpoint(
+def batch_text_to_pes_endpoint(
     background_tasks: BackgroundTasks,
     text: str = Query(..., description="Text to embroider"),
     font: str = Query('CooperMarif', description="Font name"),
@@ -362,15 +354,12 @@ async def batch_text_to_pes_endpoint(
     use_command_symbols: bool = Query(False, description="Use command symbols")
 ):
     """
-    Convert text to embroidery file with caching and async processing.
+    Convert text to an embroidery file.
 
-    Performance optimizations:
-    - Uses threadpool for CPU-intensive rendering
-    - Caches rendered outputs to avoid regeneration
-    - Cleans up temporary files in background
+    A plain `def`, so FastAPI runs it in its threadpool and a render doesn't
+    hold up the event loop. See _render_lock.
     """
-    # Get or generate embroidery patterns
-    output_files = await get_or_create_embroidery(
+    output_files = render_embroidery(
         text=text,
         font=font,
         scale=scale,
