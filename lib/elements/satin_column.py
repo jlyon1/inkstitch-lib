@@ -24,6 +24,7 @@ from ..svg import line_strings_to_coordinate_lists
 from ..svg.styles import get_join_style_args
 from ..utils import Point, cache, cut, cut_multiple, offset_points, prng
 from ..utils.param import ParamOption
+from ..utils.polyline import Polyline
 from ..utils.threading import check_stop_flag
 from .element import PIXELS_PER_MM, EmbroideryElement, param
 from .utils.stroke_to_satin import convert_path_to_satin, set_first_node
@@ -1193,8 +1194,11 @@ class SatinColumn(EmbroideryElement):
                 old_pos1 = section1[0]
                 pairs.append(processor.process_points(old_pos0, old_pos1))
 
-            path0 = shgeo.LineString(section0)
-            path1 = shgeo.LineString(section1)
+            # Polyline, not shgeo.LineString: the same points bit for bit
+            # (lib/utils/polyline.py), without shapely's per-call overhead,
+            # which was most of the time spent here.
+            path0 = Polyline(section0)
+            path1 = Polyline(section1)
 
             # Base the number of stitches in each section on the _longer_ of
             # the two sections. Otherwise, things could get too sparse when one
@@ -1220,8 +1224,8 @@ class SatinColumn(EmbroideryElement):
             iterations = 0
             while cursor + to_travel <= 1:
                 iterations += 1
-                pos0 = Point.from_shapely_point(path0.interpolate(cursor + to_travel, normalized=True))
-                pos1 = Point.from_shapely_point(path1.interpolate(cursor + to_travel, normalized=True))
+                pos0 = path0.interpolate(cursor + to_travel)
+                pos1 = path1.interpolate(cursor + to_travel)
 
                 # If the rails are parallel, then our stitch spacing will be
                 # perfect.  If the rails are coming together or spreading apart,
